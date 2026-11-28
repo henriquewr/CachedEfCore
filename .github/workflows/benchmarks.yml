@@ -35,6 +35,15 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    strategy:
+      fail-fast: false
+      matrix:
+        framework:
+          - net10.0
+          - net11.0
+
+    name: Benchmark (${{ matrix.framework }})
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,18 +51,21 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Run benchmarks
         shell: bash
         env:
+          FRAMEWORK: ${{ matrix.framework }}
           PROJECT: ${{ inputs.project || '' }}
           FILTER: ${{ inputs.filter || '*' }}
         run: |
           if [ -z "$PROJECT" ]; then
             mapfile -t projects < <(
               find benchmarks -name "*.csproj" \
-                ! -name "CachedEfCore.Benchmarks.Common.csproj"
+                ! -name "CachedEfCore.Benchmarks.Common.csproj" | sort
             )
           else
             mapfile -t projects < <(
@@ -71,24 +83,52 @@ jobs:
             exit 1
           fi
 
+          echo "Framework: $FRAMEWORK"
           echo "Projects to benchmark:"
           printf '  %s\n' "${projects[@]}"
 
           for project in "${projects[@]}"; do
-            echo
-            echo "========================================"
-            echo "Running: $project"
-            echo "========================================"
+            name=$(basename "$project" .csproj)
 
-            dotnet run \
+            echo "::group::$name"
+
+            if dotnet run \
               --project "$project" \
               --configuration Release \
+              --framework "$FRAMEWORK" \
               -- \
-              --filter "$FILTER"
+              --filter "$FILTER"; then
+              echo "::endgroup::"
+            else
+              status=$?
+              echo "::endgroup::"
+              exit "$status"
+            fi
           done
 
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results-${{ matrix.framework }}
+          path: BenchmarkDotNet.Artifacts/
+          if-no-files-found: warn
+
+  report:
+    name: Generate benchmark report
+    needs: benchmark
+    if: always() && needs.benchmark.result != 'skipped'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download benchmark results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: benchmark-results-*
+          path: benchmark-artifacts
+          merge-multiple: false
+
       - name: Generate benchmark report
-        if: success()
         shell: bash
         run: |
           REPORT="$RUNNER_TEMP/benchmark-comment.md"
@@ -97,32 +137,53 @@ jobs:
           echo "## Benchmark results" >> "$REPORT"
           echo "" >> "$REPORT"
 
-          if [ -d "BenchmarkDotNet.Artifacts/results" ]; then
-            find BenchmarkDotNet.Artifacts/results \
-              -name "*.md" -type f | sort | while read -r file; do
+          for framework in net10.0 net11.0; do
+            echo "<details>" >> "$REPORT"
+            echo "<summary><strong>$framework</strong></summary>" >> "$REPORT"
+            echo "" >> "$REPORT"
 
-              echo "### $(basename "$file" .md)" >> "$REPORT"
-              echo "" >> "$REPORT"
-              cat "$file" >> "$REPORT"
-              echo "" >> "$REPORT"
-              echo "---" >> "$REPORT"
-              echo "" >> "$REPORT"
-            done
-          fi
+            RESULTS_DIR="benchmark-artifacts/benchmark-results-$framework/BenchmarkDotNet.Artifacts/results"
 
-          if [ "$(wc -c < "$REPORT")" -lt 100 ]; then
-            echo "No Markdown benchmark reports were generated." >> "$REPORT"
-          fi
+            if [ -d "$RESULTS_DIR" ]; then
+              mapfile -t files < <(
+                find "$RESULTS_DIR" -maxdepth 1 -name "*.md" -type f | sort
+              )
 
-          echo "" >> "$REPORT"
+              if [ ${#files[@]} -eq 0 ]; then
+                echo "No benchmark reports found." >> "$REPORT"
+                echo "" >> "$REPORT"
+              fi
+
+              for file in "${files[@]}"; do
+                name=$(basename "$file" .md)
+
+                echo "<details>" >> "$REPORT"
+                echo "<summary>$name</summary>" >> "$REPORT"
+                echo "" >> "$REPORT"
+
+                cat "$file" >> "$REPORT"
+
+                echo "" >> "$REPORT"
+                echo "</details>" >> "$REPORT"
+                echo "" >> "$REPORT"
+              done
+            else
+              echo "No results available." >> "$REPORT"
+              echo "" >> "$REPORT"
+            fi
+
+            echo "</details>" >> "$REPORT"
+            echo "" >> "$REPORT"
+          done
+
           echo "[View workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)" >> "$REPORT"
 
           cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Comment benchmark results on PR
         if: >-
-          success() &&
-          github.event_name == 'pull_request'
+          github.event_name == 'pull_request' &&
+          needs.benchmark.result == 'success'
         uses: actions/github-script@v7
         env:
           REPORT_PATH: ${{ runner.temp }}/benchmark-comment.md
@@ -171,11 +232,3 @@ jobs:
 
               core.info('Created benchmark comment.');
             }
-
-      - name: Upload benchmark results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: benchmark-results
-          path: BenchmarkDotNet.Artifacts/**
-          if-no-files-found: warn
