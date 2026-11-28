@@ -6,7 +6,7 @@ namespace CachedEfCore.PostgreSQL.Benchmarks
     {
         static void Main(string[] args)
         {
-            _ = BenchmarkRunner.Run(typeof(Program).Assembly);
+            //_ = BenchmarkRunner.Run(typeof(Program).Assembly);
         }
     }
 }

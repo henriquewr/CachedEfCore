@@ -6,7 +6,7 @@ namespace CachedEfCore.Caching.FusionCache.Benchmarks
     {
         static void Main(string[] args)
         {
-            var _ = BenchmarkRunner.Run(typeof(Program).Assembly);
+            //var _ = BenchmarkRunner.Run(typeof(Program).Assembly);
         }
     }
 }

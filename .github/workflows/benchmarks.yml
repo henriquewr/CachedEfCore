@@ -13,7 +13,6 @@ on:
         required: false
         default: ""
         type: string
-
       filter:
         description: "Benchmark filter"
         required: false
@@ -69,7 +68,7 @@ jobs:
             )
           else
             mapfile -t projects < <(
-              find benchmarks -name "$PROJECT.csproj"
+              find benchmarks -name "$PROJECT.csproj" | sort
             )
           fi
 
@@ -106,12 +105,26 @@ jobs:
             fi
           done
 
+      - name: Locate benchmark results
+        if: always()
+        shell: bash
+        run: |
+          echo "BenchmarkDotNet.Artifacts directories:"
+
+          find . -type d -name "BenchmarkDotNet.Artifacts" -print
+
+          echo ""
+          echo "Markdown benchmark reports:"
+
+          find . -type f -path "*/BenchmarkDotNet.Artifacts/results/*.md" -print
+
       - name: Upload benchmark results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: benchmark-results-${{ matrix.framework }}
-          path: BenchmarkDotNet.Artifacts/
+          path: |
+            **/BenchmarkDotNet.Artifacts/**
           if-no-files-found: warn
 
   report:
@@ -137,16 +150,19 @@ jobs:
           echo "## Benchmark results" >> "$REPORT"
           echo "" >> "$REPORT"
 
+          echo "Downloaded artifacts:"
+          find benchmark-artifacts -type f | sort
+
           for framework in net10.0 net11.0; do
             echo "<details>" >> "$REPORT"
             echo "<summary><strong>$framework</strong></summary>" >> "$REPORT"
             echo "" >> "$REPORT"
 
-            RESULTS_DIR="benchmark-artifacts/benchmark-results-$framework/BenchmarkDotNet.Artifacts/results"
+            RESULTS_DIR="benchmark-artifacts/benchmark-results-$framework"
 
             if [ -d "$RESULTS_DIR" ]; then
               mapfile -t files < <(
-                find "$RESULTS_DIR" -maxdepth 1 -name "*.md" -type f | sort
+                find "$RESULTS_DIR" -type f -name "*.md" | sort
               )
 
               if [ ${#files[@]} -eq 0 ]; then
@@ -192,11 +208,7 @@ jobs:
             const fs = require('fs');
 
             const marker = '<!-- benchmark-results -->';
-            const body = fs.readFileSync(
-              process.env.REPORT_PATH,
-              'utf8'
-            );
-
+            const body = fs.readFileSync(process.env.REPORT_PATH, 'utf8');
             const issue_number = context.issue.number;
 
             const comments = await github.paginate(
