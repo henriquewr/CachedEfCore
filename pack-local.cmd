@@ -23,8 +23,11 @@ if not exist "%OUTPUT%" mkdir "%OUTPUT%"
 
 for %%P in (
     "src/CachedEfCore/CachedEfCore.csproj"
+
+    "src/CachedEfCore.Caching/CachedEfCore.Caching.csproj"
     "src/CachedEfCore.Caching.FusionCache/CachedEfCore.Caching.FusionCache.csproj"
     "src/CachedEfCore.Caching.InMemory/CachedEfCore.Caching.InMemory.csproj"
+
     "src/CachedEfCore.DependencyInjection/CachedEfCore.DependencyInjection.csproj"
     "src/CachedEfCore.SqlServer/CachedEfCore.SqlServer.csproj"
     "src/CachedEfCore.PostgreSQL/CachedEfCore.PostgreSQL.csproj"
