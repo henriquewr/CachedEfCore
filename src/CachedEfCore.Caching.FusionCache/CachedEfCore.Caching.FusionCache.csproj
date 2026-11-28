@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFramework>net10.0</TargetFramework>
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
 		<ImplicitUsings>disable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 	</PropertyGroup>
@@ -19,12 +19,16 @@
 		<ProjectReference Include="..\CachedEfCore.Caching\CachedEfCore.Caching.csproj" />
 	</ItemGroup>
 
-	<ItemGroup>
-		<InternalsVisibleTo Include="CachedEfCore.Caching.FusionCache.Tests" />
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+		<PackageReference Include="ZiggyCreatures.FusionCache" Version="2.8.0" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<PackageReference Include="ZiggyCreatures.FusionCache" Version="2.10.0" />
 	</ItemGroup>
 
 	<ItemGroup>
-	  <PackageReference Include="ZiggyCreatures.FusionCache" Version="2.8.0" />
+		<InternalsVisibleTo Include="CachedEfCore.Caching.FusionCache.Tests" />
 	</ItemGroup>
 
 </Project>
