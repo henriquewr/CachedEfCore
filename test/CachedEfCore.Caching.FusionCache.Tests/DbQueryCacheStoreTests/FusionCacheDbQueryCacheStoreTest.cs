@@ -3,16 +3,20 @@ using CachedEfCore.Caching.FusionCache.Configuration;
 using CachedEfCore.Caching.Specification.Tests.Common;
 using CachedEfCore.Caching.Specification.Tests.DbQueryCacheStoreTests;
 using CachedEfCore.DependencyInjection;
+using CachedEfCore.EntityMapping;
 using CachedEfCore.PostgreSQL.Configuration;
 using CachedEfCore.Tests.Common.Fixtures;
 using CachedEfCore.Tests.Common.TestContainers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Xunit;
 using ZiggyCreatures.Caching.Fusion;
@@ -132,7 +136,7 @@ namespace CachedEfCore.Caching.FusionCache.Tests.DbQueryCacheStoreTests
 
         [Theory]
         [MemberData(nameof(GetReportsCacheMetricsData))]
-        public override async Task Reports_Cache_Metrics(Func<DbContext, IDbQueryCacheStore, IDbQueryCacheKey, Type, ValueTask> getFromCache)
+        public override async Task Reports_Cache_Metrics(Func<DbContext, IDbQueryCacheStore, IDbQueryCacheKey, IEnumerable<IEntityType>, ValueTask> getFromCache)
         {
             await base.Reports_Cache_Metrics(getFromCache);
         }
@@ -145,7 +149,7 @@ namespace CachedEfCore.Caching.FusionCache.Tests.DbQueryCacheStoreTests
             var provider1 = CreateProvider(true, distributedCache, memoryBackplane, false);
 
             var dbContext1 = provider1.GetRequiredService<TestDbContext>();
-
+            var typeEntityMapping1 = TypeEntityMapping.GetOrAdd(dbContext1.Model);
             var cacheKey = new TestCacheKey
             {
                 Key = $"{nameof(Should_Not_Get_From_Distributed_Cache_When_Is_Inside_Transaction)}BackplaneCacheKeyAddToCache",
@@ -158,9 +162,9 @@ namespace CachedEfCore.Caching.FusionCache.Tests.DbQueryCacheStoreTests
 
                 string valueToCache = nameof(Should_Not_Get_From_Distributed_Cache_When_Is_Inside_Transaction);
                 
-                var rootType = typeof(object); // any type
+                var entityTypes = typeEntityMapping1.Mapping.Select(static x => x.Value).First(); // any type
 
-                dbQueryCacheStore1.AddToCache(rootType, cacheKey, transaction.TransactionId, valueToCache);
+                dbQueryCacheStore1.AddToCache(entityTypes, cacheKey, transaction.TransactionId, valueToCache);
 
                 var cached = dbQueryCacheStore1.GetCached<string>(cacheKey);
                 Assert.Same(valueToCache, cached);
@@ -195,9 +199,11 @@ namespace CachedEfCore.Caching.FusionCache.Tests.DbQueryCacheStoreTests
                 Key = $"{nameof(Should_Not_Get_From_Distributed_Cache_When_Is_DbContext_Dependent)}BackplaneCacheKeyAddToCache",
                 DependentDbContext = dbContext1.ContextId,
             };
-            var rootType = typeof(object); // any type
 
-            dbQueryCacheStore1.AddToCache(rootType, cacheKey, null, valueToCache);
+            var typeEntityMapping1 = TypeEntityMapping.GetOrAdd(dbContext1.Model);
+            var entityTypes = typeEntityMapping1.Mapping.Select(static x => x.Value).First(); // any type
+
+            dbQueryCacheStore1.AddToCache(entityTypes, cacheKey, null, valueToCache);
 
             var cached = dbQueryCacheStore1.GetCached<string>(cacheKey);
             Assert.Same(valueToCache, cached);
@@ -223,6 +229,8 @@ namespace CachedEfCore.Caching.FusionCache.Tests.DbQueryCacheStoreTests
             var dbContext1 = provider1.GetRequiredService<TestDbContext>();
             await dbContext1.Database.EnsureCreatedAsync(TestContext.Current.CancellationToken);
 
+            var typeEntityMapping1 = TypeEntityMapping.GetOrAdd(dbContext1.Model);
+
             var dbQueryCacheStore1 = dbContext1.GetService<IDbQueryCacheStore>();
             dbQueryCacheStore1.RemoveAll();
 
@@ -233,9 +241,8 @@ namespace CachedEfCore.Caching.FusionCache.Tests.DbQueryCacheStoreTests
                 Key = $"{nameof(Should_Get_From_Distributed_Cache_When_Is_Not_DbContext_Dependent_And_Backplane_Should_Notify_Changes)}CacheKeyAddToCache",
                 DependentDbContext = null,
             };
-            var rootType = typeof(NonLazyLoadEntity);
 
-            dbQueryCacheStore1.AddToCache(rootType, cacheKey, null, valueToCache);
+            dbQueryCacheStore1.AddToCache(typeEntityMapping1.Mapping[typeof(NonLazyLoadEntity)], cacheKey, null, valueToCache);
 
             var cached = dbQueryCacheStore1.GetCached<string>(cacheKey);
             Assert.Same(valueToCache, cached);

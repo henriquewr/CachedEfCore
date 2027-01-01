@@ -7,40 +7,24 @@ namespace CachedEfCore.Cache.Helper
 {
     public partial interface IDbQueryCacheHelper
     {
-        ValueTask<TReturnType> GetOrAddAsync<TReturnType, TEntity>(
-            DbContext dbContext,
-            Func<Task<TReturnType>> getDataFromDatabase,
-            object?[] query);
         ValueTask<TReturnType> GetOrAddAsync<TReturnType>(
             Type rootEntity,
             DbContext dbContext,
             Func<Task<TReturnType>> getDataFromDatabase,
             object?[] query);
 
-        ValueTask<TReturnType> GetOrAddAsync<TReturnType, TEntity>(
-            DbContext dbContext,
-            Func<Task<TReturnType>> getDataFromDatabase,
-            Expression query);
         ValueTask<TReturnType> GetOrAddAsync<TReturnType>(
             Type rootEntity,
             DbContext dbContext,
             Func<Task<TReturnType>> getDataFromDatabase,
             Expression query);
 
-        ValueTask<TReturnType> GetOrAddAsync<TReturnType, TEntity>(
-            DbContext dbContext,
-            Func<Task<TReturnType>> getDataFromDatabase,
-            Expression[] query);
         ValueTask<TReturnType> GetOrAddAsync<TReturnType>(
             Type rootEntity,
             DbContext dbContext,
             Func<Task<TReturnType>> getDataFromDatabase,
             Expression[] query);
 
-        ValueTask<TReturnType> GetOrAddAsync<TReturnType, TEntity>(
-            DbContext dbContext,
-            Func<Task<TReturnType>> getDataFromDatabase,
-            string key);
         ValueTask<TReturnType> GetOrAddAsync<TReturnType>(
             Type rootEntity,
             DbContext dbContext,

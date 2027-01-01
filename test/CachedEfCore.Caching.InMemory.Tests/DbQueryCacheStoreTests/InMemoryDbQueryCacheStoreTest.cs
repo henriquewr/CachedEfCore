@@ -4,13 +4,16 @@ using CachedEfCore.Caching.InMemory.Store;
 using CachedEfCore.Caching.Specification.Tests.Common;
 using CachedEfCore.Caching.Specification.Tests.DbQueryCacheStoreTests;
 using CachedEfCore.DependencyInjection;
+using CachedEfCore.EntityMapping;
 using CachedEfCore.SqlServer.Configuration;
 using CachedEfCore.Tests.Common.Fixtures;
 using CachedEfCore.Tests.Common.TestContainers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Xunit;
@@ -67,7 +70,7 @@ namespace CachedEfCore.Caching.InMemory.Tests.DbQueryCacheStoreTests
             var serviceProvider = CreateProvider(true);
 
             var dbContext = serviceProvider.GetRequiredService<TestDbContext>();
-
+            var typeEntityMapping = TypeEntityMapping.GetOrAdd(dbContext.Model);
             var dbQueryCacheStore = (DbQueryCacheInMemoryStore)dbContext.GetService<IDbQueryCacheStore>();
 
             dbQueryCacheStore.RemoveAll();
@@ -77,9 +80,9 @@ namespace CachedEfCore.Caching.InMemory.Tests.DbQueryCacheStoreTests
                 Key = "cacheKeyAddToCache",
                 DependentDbContext = isDbContextDependent ? dbContext.ContextId : null,
             };
-            var rootType = typeof(object); // any type
+            var entityTypes = typeEntityMapping.Mapping.Select(static x => x.Value).First(); // any type
 
-            dbQueryCacheStore.AddToCache(rootType, cacheKey, null, valueToCache);
+            dbQueryCacheStore.AddToCache(entityTypes, cacheKey, null, valueToCache);
 
             if (isDbContextDependent)
             {
@@ -90,7 +93,7 @@ namespace CachedEfCore.Caching.InMemory.Tests.DbQueryCacheStoreTests
                 Assert.Empty(dbQueryCacheStore._dbQueryCacheInternalStore._dbContextDependentKeys);
             }
 
-            Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._typeKeys);
+            Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._entityTypeKeys);
 
             var cached = dbQueryCacheStore.GetCached<object>(cacheKey);
             Assert.Same(valueToCache, cached);
@@ -104,6 +107,7 @@ namespace CachedEfCore.Caching.InMemory.Tests.DbQueryCacheStoreTests
             using var scope = serviceProvider.CreateScope();
 
             var dbContext = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+            var typeEntityMapping = TypeEntityMapping.GetOrAdd(dbContext.Model);
             var dbQueryCacheStore = (DbQueryCacheInMemoryStore)dbContext.GetService<IDbQueryCacheStore>();
 
             dbQueryCacheStore.RemoveAll();
@@ -115,15 +119,15 @@ namespace CachedEfCore.Caching.InMemory.Tests.DbQueryCacheStoreTests
                 Key = key,
                 DependentDbContext = dbContext.ContextId,
             };
-            var rootType = typeof(object); // any type
+            var entityTypes = typeEntityMapping.Mapping.Select(static x => x.Value).First(); // any type
 
             object dbContextDependentValue = "someValue";
 
-            dbQueryCacheStore.AddToCache(rootType, dependentCacheKey, null, dbContextDependentValue);
+            dbQueryCacheStore.AddToCache(entityTypes, dependentCacheKey, null, dbContextDependentValue);
 
             Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._dbContextDependentKeys);
 
-            Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._typeKeys);
+            Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._entityTypeKeys);
 
             var cached = dbQueryCacheStore.GetCached<object>(dependentCacheKey);
             Assert.Same(dbContextDependentValue, cached);
@@ -147,10 +151,11 @@ namespace CachedEfCore.Caching.InMemory.Tests.DbQueryCacheStoreTests
 
             var dbContext = scope.ServiceProvider.GetRequiredService<TestDbContext>();
             var dbQueryCacheStore = (DbQueryCacheInMemoryStore)dbContext.GetService<IDbQueryCacheStore>();
+            var typeEntityMapping = TypeEntityMapping.GetOrAdd(dbContext.Model);
 
             var dataToCache = new LazyLoadEntity();
 
-            var rootType = typeof(object); // any type
+            var entityTypes = typeEntityMapping.Mapping.Select(static x => x.Value).First(); // any type
 
             var parallelOptions = new ParallelOptions
             {
@@ -164,12 +169,12 @@ namespace CachedEfCore.Caching.InMemory.Tests.DbQueryCacheStoreTests
 
             Parallel.ForEach(keys, parallelOptions, key =>
             {
-                dbQueryCacheStore.AddToCache(rootType, key, null, dataToCache);
+                dbQueryCacheStore.AddToCache(entityTypes, key, null, dataToCache);
             });
 
             Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._dbContextDependentKeys);
 
-            Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._typeKeys);
+            Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._entityTypeKeys);
 
             AssertContainsAllKeys<TestCacheKey, LazyLoadEntity>(keys, dbQueryCacheStore);
         }
@@ -183,6 +188,7 @@ namespace CachedEfCore.Caching.InMemory.Tests.DbQueryCacheStoreTests
 
             var dbContext = scope.ServiceProvider.GetRequiredService<TestDbContext>();
             var dbQueryCacheStore = (DbQueryCacheInMemoryStore)dbContext.GetService<IDbQueryCacheStore>();
+            var typeEntityMapping = TypeEntityMapping.GetOrAdd(dbContext.Model);
 
             var dataToCache = new LazyLoadEntity();
 
@@ -192,27 +198,29 @@ namespace CachedEfCore.Caching.InMemory.Tests.DbQueryCacheStoreTests
                 DependentDbContext = dbContext.ContextId
             }).ToArray();
 
+            var entityTypes = typeEntityMapping.Mapping.Select(static x => x.Value).First(); // any type
+
             foreach (var key in keys)
             {
-                dbQueryCacheStore.AddToCache(typeof(object) /* any type */, key, null, dataToCache);
+                dbQueryCacheStore.AddToCache(entityTypes, key, null, dataToCache);
             }
 
             Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._dbContextDependentKeys);
-            Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._typeKeys);
+            Assert.Single(dbQueryCacheStore._dbQueryCacheInternalStore._entityTypeKeys);
 
             AssertContainsAllKeys<TestCacheKey, LazyLoadEntity>(keys, dbQueryCacheStore);
 
             dbQueryCacheStore.RemoveAll();
 
             Assert.Empty(dbQueryCacheStore._dbQueryCacheInternalStore._dbContextDependentKeys);
-            Assert.Empty(dbQueryCacheStore._dbQueryCacheInternalStore._typeKeys);
+            Assert.Empty(dbQueryCacheStore._dbQueryCacheInternalStore._entityTypeKeys);
 
             AssertDoesNotContainAnyKeys<TestCacheKey, LazyLoadEntity>(keys, dbQueryCacheStore);
         }
 
         [Theory]
         [MemberData(nameof(GetReportsCacheMetricsData))]
-        public override async Task Reports_Cache_Metrics(Func<DbContext, IDbQueryCacheStore, IDbQueryCacheKey, Type, ValueTask> getFromCache)
+        public override async Task Reports_Cache_Metrics(Func<DbContext, IDbQueryCacheStore, IDbQueryCacheKey, IEnumerable<IEntityType>, ValueTask> getFromCache)
         {
             await base.Reports_Cache_Metrics(getFromCache);
         }

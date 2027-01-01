@@ -8,8 +8,11 @@ using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Primitives;
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -20,8 +23,8 @@ namespace CachedEfCore.Caching.InMemory.Store
     public class DbQueryCacheInMemoryInternalStore
     {
         internal readonly Dictionary<DbContextId, CancellationTokenSource> _dbContextDependentKeys = new(0);
-        internal readonly Dictionary<Type, CancellationTokenSource> _typeKeys = new();
-        private readonly ConcurrentDictionary<Type, StrongBox<uint>> _typeVersions = new();
+        internal readonly Dictionary<IEntityType, CancellationTokenSource> _entityTypeKeys = new();
+        private readonly ConcurrentDictionary<IEntityType, StrongBox<uint>> _entityTypeVersions = new();
 
         private readonly object _transactions = new();
         private readonly InMemoryPendingEntitiesImplementation _inMemoryPendingEntitiesImplementation;
@@ -86,16 +89,16 @@ namespace CachedEfCore.Caching.InMemory.Store
 
         public void RemoveAll()
         {
-            lock (_typeKeys)
+            lock (_entityTypeKeys)
             {
-                foreach (var item in _typeKeys)
+                foreach (var item in _entityTypeKeys)
                 {
                     item.Value.Cancel();
                     item.Value.Dispose();
                 }
-                _typeKeys.Clear();
+                _entityTypeKeys.Clear();
 
-                _typeVersions.Clear();
+                _entityTypeVersions.Clear();
             }
 
             lock (_dbContextDependentKeys)
@@ -125,20 +128,20 @@ namespace CachedEfCore.Caching.InMemory.Store
 
         public void RemoveDependentEntities(IEnumerable<IEntityType> entitiesToRemove)
         {
-            var l_typeKeys = _typeKeys;
-            var l_typeVersions = _typeVersions;
+            var l_typeKeys = _entityTypeKeys;
+            var l_typeVersions = _entityTypeVersions;
 
-            lock (_typeKeys)
+            lock (_entityTypeKeys)
             {
                 foreach (var item in entitiesToRemove)
                 {
-                    if (l_typeKeys.Remove(item.ClrType, out var cts))
+                    if (l_typeKeys.Remove(item, out var cts))
                     {
                         cts.Cancel();
                         cts.Dispose();
                     }
 
-                    if (l_typeVersions.TryGetValue(item.ClrType, out var strongBox))
+                    if (l_typeVersions.TryGetValue(item, out var strongBox))
                     {
                         unchecked
                         {
@@ -147,7 +150,7 @@ namespace CachedEfCore.Caching.InMemory.Store
                     }
                     else
                     {
-                        l_typeVersions.TryAdd(item.ClrType, new StrongBox<uint> { Value = 0 });
+                        l_typeVersions.TryAdd(item, new StrongBox<uint> { Value = 0 });
                     }
                 }
             }
@@ -178,36 +181,67 @@ namespace CachedEfCore.Caching.InMemory.Store
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void AddToCache(DbContext dbContext, Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, object? dataToCache)
+        public void AddToCache(DbContext dbContext, IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, object? dataToCache)
         {
             var inMemoryKey = GetKey(key, transactionId);
 
-            _typeVersions.TryGetValue(rootEntityType, out var typeVersionValue);
-            uint? currentVersion = typeVersionValue?.Value;
-            InternalAddToCache(dbContext, rootEntityType, inMemoryKey, key.DependentDbContext, transactionId, dataToCache, currentVersion, typeVersionValue);
-        }
+            var entityTypesList = GetIList(entityTypes);
 
+            var versionsRentedArray = ArrayPool<VersionsRef>.Shared.Rent(entityTypesList.Count);
+
+            try
+            {
+                FillVersions(entityTypesList, versionsRentedArray);
+
+                InternalAddToCache(dbContext, entityTypesList, versionsRentedArray, inMemoryKey, key.DependentDbContext, transactionId, dataToCache);
+            }
+            finally
+            {
+                ArrayPool<VersionsRef>.Shared.Return(versionsRentedArray);
+            }
+        }
+        
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void InternalAddToCache(DbContext dbContext,
-            Type rootEntityType, 
+            IList<IEntityType> entityTypes,
+            VersionsRef[] entityVersions, 
             object cacheKey,
             DbContextId? dependentDbContext, 
             Guid? transactionId, 
-            object? dataToCache,
-            uint? currentVersion,
-            StrongBox<uint>? typeVersionValue)
+            object? dataToCache)
         {
             var cacheEntry = _cache.CreateEntry(cacheKey).SetOptions(_memoryCacheEntryOptions);
             cacheEntry.Value = dataToCache;
 
-            lock (_typeKeys)
+            lock (_entityTypeKeys)
             {
-                ref var cts = ref CollectionsMarshal.GetValueRefOrAddDefault(_typeKeys, rootEntityType, out var exists);
-                if (!exists)
+                bool canDispose = true;
+
+                var cancellationTokenSource = new CancellationTokenSource();
+                var cancellationChangeToken = new CancellationChangeToken(cancellationTokenSource.Token);
+
+                var count = entityTypes.Count;
+                for (int i = 0; i < count; i++)
                 {
-                    cts = new CancellationTokenSource();
+                    var item = entityTypes[i];
+
+                    ref var cts = ref CollectionsMarshal.GetValueRefOrAddDefault(_entityTypeKeys, item, out var exists);
+                    if (!exists || cts!.IsCancellationRequested)
+                    {
+                        canDispose = false;
+                        cts = cancellationTokenSource;
+                        cacheEntry.AddExpirationToken(cancellationChangeToken);
+                    }
+                    else
+                    {
+                        cacheEntry.AddExpirationToken(new CancellationChangeToken(cts!.Token));
+                    }
                 }
-                cacheEntry.AddExpirationToken(new CancellationChangeToken(cts!.Token));
+
+                if (canDispose)
+                {
+                    cancellationTokenSource.Dispose();
+                }
             }
 
             if (dataToCache is not null && dependentDbContext.HasValue)
@@ -239,16 +273,18 @@ namespace CachedEfCore.Caching.InMemory.Store
                 }
             }
 
-            if (IsSameVersion(rootEntityType, currentVersion, typeVersionValue))
+            if (IsSameVersion(entityTypes, entityVersions))
             {
                 cacheEntry.Dispose();
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public T GetOrAdd<T>(DbContext dbContext, Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, Func<T> create, IDbQueryCacheMetrics metrics)
+        public T GetOrAdd<T>(DbContext dbContext, IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, Func<T> create, IDbQueryCacheMetrics metrics)
         {
-            if (_inMemoryPendingEntitiesImplementation.IsPending(rootEntityType))
+            var entityTypesList = GetIList(entityTypes);
+
+            if (_inMemoryPendingEntitiesImplementation.AnyIsPending(entityTypesList))
             {
                 metrics.ReportCachePending();
                 var value = create();
@@ -263,21 +299,30 @@ namespace CachedEfCore.Caching.InMemory.Store
                 return cachedValue!;
             }
 
-            _typeVersions.TryGetValue(rootEntityType, out var typeVersionValue);
-            uint? currentVersion = typeVersionValue?.Value;
+            var versionsRentedArray = ArrayPool<VersionsRef>.Shared.Rent(entityTypesList.Count);
 
-            var createdValue = create();
-            metrics.ReportCacheMiss();
+            try
+            {
+                FillVersions(entityTypesList, versionsRentedArray);
+                var createdValue = create();
+                metrics.ReportCacheMiss();
 
-            InternalAddToCache(dbContext, rootEntityType, inMemoryKey, key.DependentDbContext, transactionId, createdValue, currentVersion, typeVersionValue);
-            
-            return createdValue;
+                InternalAddToCache(dbContext, entityTypesList, versionsRentedArray, inMemoryKey, key.DependentDbContext, transactionId, createdValue);
+
+                return createdValue;
+            }
+            finally
+            {
+                ArrayPool<VersionsRef>.Shared.Return(versionsRentedArray);
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public async ValueTask<T> GetOrAddAsync<T>(DbContext dbContext, Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, Func<Task<T>> create, IDbQueryCacheMetrics metrics)
+        public async ValueTask<T> GetOrAddAsync<T>(DbContext dbContext, IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, Func<Task<T>> create, IDbQueryCacheMetrics metrics)
         {
-            if (_inMemoryPendingEntitiesImplementation.IsPending(rootEntityType))
+            var entityTypesList = GetIList(entityTypes);
+
+            if (_inMemoryPendingEntitiesImplementation.AnyIsPending(entityTypesList))
             {
                 var valueTask = create().ConfigureAwait(false);
                 metrics.ReportCachePending();
@@ -294,22 +339,90 @@ namespace CachedEfCore.Caching.InMemory.Store
                 return cachedValue!;
             }
 
-            _typeVersions.TryGetValue(rootEntityType, out var typeVersionValue);
-            uint? currentVersion = typeVersionValue?.Value;
+            var versionsRentedArray = ArrayPool<VersionsRef>.Shared.Rent(entityTypesList.Count);
 
-            var createdValue = await create().ConfigureAwait(false);
-            metrics.ReportCacheMiss();
+            try
+            {
+                FillVersions(entityTypesList, versionsRentedArray);
+                var createdValue = await create().ConfigureAwait(false);
+                metrics.ReportCacheMiss();
 
-            InternalAddToCache(dbContext, rootEntityType, inMemoryKey, key.DependentDbContext, transactionId, createdValue, currentVersion, typeVersionValue);
+                InternalAddToCache(dbContext, entityTypesList, versionsRentedArray, inMemoryKey, key.DependentDbContext, transactionId, createdValue);
 
-            return createdValue;
+                return createdValue;
+            }
+            finally
+            {
+                ArrayPool<VersionsRef>.Shared.Return(versionsRentedArray);
+            }
         }
 
-        private bool IsSameVersion(Type key, uint? currentVersion, StrongBox<uint>? typeVersionValue)
+        private static IList<IEntityType> GetIList(IEnumerable<IEntityType> entityTypes)
+            => entityTypes is IList<IEntityType> iList
+                ? iList
+                : entityTypes.ToArray();
+
+        private readonly struct VersionsRef
         {
-            return currentVersion.HasValue && typeVersionValue is not null
-                ? currentVersion.Value == typeVersionValue.Value
-                : !_typeVersions.ContainsKey(key);
+            public readonly required uint? Version { get; init; }
+            public readonly required StrongBox<uint>? RefVersion { get; init; }
+        }
+
+        private void FillVersions(IList<IEntityType> entityTypesList, VersionsRef[] versions)
+        {
+            var count = entityTypesList.Count;
+            var typeVersions = _entityTypeVersions;
+
+            if (versions.Length < count)
+            {
+                // prove to the jit that this code is unreachable, so it can optimize the code better
+                throw new UnreachableException();
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                var item = entityTypesList[i];
+
+                var typeVersion = typeVersions.GetValueOrDefault(item);
+
+                versions[i] = new VersionsRef
+                {
+                    Version = typeVersion?.Value,
+                    RefVersion = typeVersion,
+                };
+            }
+        }
+
+        private bool IsSameVersion(IList<IEntityType> entityTypes, VersionsRef[] entityVersions)
+        {
+            var count = entityTypes.Count;
+
+            if (entityVersions.Length < count)
+            {
+                // prove to the jit that this code is unreachable, so it can optimize the code better
+                throw new UnreachableException();
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                var entity = entityTypes[i];
+                var versions = entityVersions[i];
+
+                if (!IsSameVersion(_entityTypeVersions, entity, versions.Version, versions.RefVersion))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static bool IsSameVersion(ConcurrentDictionary<IEntityType, StrongBox<uint>> typeVersions, IEntityType key, uint? currentVersion, StrongBox<uint>? typeVersionValueRef)
+            {
+                return currentVersion.HasValue && typeVersionValueRef is not null
+                    ? currentVersion.Value == typeVersionValueRef.Value
+                    : !typeVersions.ContainsKey(key);
+            }
         }
     }
 }

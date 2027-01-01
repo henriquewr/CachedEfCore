@@ -9,20 +9,17 @@ namespace CachedEfCore.Cache.Store
 {
     public readonly struct DbQueryCacheKey : IEquatable<DbQueryCacheKey>, IDbQueryCacheKey
     {
-        public DbQueryCacheKey(Type entityType, 
-            ExpressionKey expression,
+        public DbQueryCacheKey(ExpressionKey expression,
             string? additionalExpressionData, 
             MethodInfo method,
             DbContextId? dependentDbContext)
         {
-            EntityType = entityType;
             Expression = expression;
             AdditionalExpressionData = additionalExpressionData;
             Method = method;
             DependentDbContext = dependentDbContext;
         }
 
-        public readonly Type EntityType { get; }
         public readonly ExpressionKey Expression { get; }
         public readonly string? AdditionalExpressionData { get; }
         public readonly MethodInfo Method { get; }
@@ -32,7 +29,6 @@ namespace CachedEfCore.Cache.Store
         {
             var keyBuilder = new SimpleKeyBuilder();
 
-            keyBuilder.AddKey(EntityType.AssemblyQualifiedName);
             keyBuilder.AddKey(Expression.Stringify());
             keyBuilder.AddKey(AdditionalExpressionData);
             keyBuilder.AddKey($"{Method.DeclaringType?.AssemblyQualifiedName}:{Method}");
@@ -50,8 +46,7 @@ namespace CachedEfCore.Cache.Store
 
         public bool Equals(DbQueryCacheKey other)
         {
-            return EntityType == other.EntityType &&
-                   Expression == other.Expression &&
+            return Expression == other.Expression &&
                    AdditionalExpressionData == other.AdditionalExpressionData &&
                    Method == other.Method &&
                    DependentDbContext == other.DependentDbContext;
@@ -59,7 +54,7 @@ namespace CachedEfCore.Cache.Store
 
         public override int GetHashCode()
         {
-            return HashCode.Combine(EntityType, Expression, AdditionalExpressionData, Method, DependentDbContext);
+            return HashCode.Combine(Expression, AdditionalExpressionData, Method, DependentDbContext);
         }
 
         public static bool operator ==(DbQueryCacheKey left, DbQueryCacheKey right)

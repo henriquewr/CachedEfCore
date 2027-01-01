@@ -114,11 +114,11 @@ namespace CachedEfCore.Caching.FusionCache.Tests.DbQueryCacheHelperTests
 
             if (isDbContextDependent)
             {
-                result = dbQueryCacheHelper.GetOrAdd<LazyLoadEntity, object/*any type*/>(dbContext, DbContextDependentCreateFunc, cacheKey);
+                result = dbQueryCacheHelper.GetOrAdd<LazyLoadEntity>(typeof(LazyLoadEntity), dbContext, DbContextDependentCreateFunc, cacheKey);
             }
             else
             {
-                result = dbQueryCacheHelper.GetOrAdd<NonLazyLoadEntity, object/*any type*/>(dbContext, NonDbContextDependentCreateFunc, cacheKey);
+                result = dbQueryCacheHelper.GetOrAdd<NonLazyLoadEntity>(typeof(NonLazyLoadEntity), dbContext, NonDbContextDependentCreateFunc, cacheKey);
             }
             dbQueryCacheMetrics.Reset();
 
@@ -130,11 +130,11 @@ namespace CachedEfCore.Caching.FusionCache.Tests.DbQueryCacheHelperTests
 
             if (isDbContextDependent)
             {
-                cached = dbQueryCacheHelper.GetOrAdd<LazyLoadEntity, object/*any type*/>(dbContext, DbContextDependentCreateFunc, cacheKey);
+                cached = dbQueryCacheHelper.GetOrAdd<LazyLoadEntity>(typeof(LazyLoadEntity), dbContext, DbContextDependentCreateFunc, cacheKey);
             }
             else
             {
-                cached = dbQueryCacheHelper.GetOrAdd<NonLazyLoadEntity, object/*any type*/>(dbContext, NonDbContextDependentCreateFunc, cacheKey);
+                cached = dbQueryCacheHelper.GetOrAdd<NonLazyLoadEntity>(typeof(NonLazyLoadEntity), dbContext, NonDbContextDependentCreateFunc, cacheKey);
             }
             dbQueryCacheMetrics.Reset();
 
@@ -148,12 +148,12 @@ namespace CachedEfCore.Caching.FusionCache.Tests.DbQueryCacheHelperTests
                 created = false;
                 if (isDbContextDependent)
                 {
-                    var result2 = dbQueryCacheHelper2.GetOrAdd<LazyLoadEntity, object/*any type*/>(dbContext2, DbContextDependentCreateFunc, cacheKey);
+                    var result2 = dbQueryCacheHelper2.GetOrAdd<LazyLoadEntity>(typeof(LazyLoadEntity), dbContext2, DbContextDependentCreateFunc, cacheKey);
                     Assert.True(created);
                 }
                 else
                 {
-                    var result2 = dbQueryCacheHelper2.GetOrAdd<NonLazyLoadEntity, object/*any type*/>(dbContext2, NonDbContextDependentCreateFunc, cacheKey);
+                    var result2 = dbQueryCacheHelper2.GetOrAdd<NonLazyLoadEntity>(typeof(NonLazyLoadEntity), dbContext2, NonDbContextDependentCreateFunc, cacheKey);
                     Assert.False(created);
                 }
             }

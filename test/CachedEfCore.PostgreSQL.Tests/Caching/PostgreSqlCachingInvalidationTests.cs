@@ -1,4 +1,5 @@
 ﻿using CachedEfCore.Cache.Store;
+using CachedEfCore.EntityMapping;
 using CachedEfCore.Tests.Common.Fixtures;
 using CachedEfCore.Tests.Common.TestContainers;
 using Microsoft.EntityFrameworkCore;
@@ -32,7 +33,7 @@ namespace CachedEfCore.PostgreSQL.Tests.Caching
             using var scope = ServiceProvider.CreateScope();
 
             var dbContext = scope.ServiceProvider.GetRequiredService<TestDbContext>();
-
+            var typeEntityMapping = TypeEntityMapping.GetOrAdd(dbContext.Model);
             var cacheStore = dbContext.GetService<IDbQueryCacheStore>();
 
             var cacheKey = new CacheKey
@@ -42,7 +43,7 @@ namespace CachedEfCore.PostgreSQL.Tests.Caching
 
             var valueToCache = "ValueToCache";
 
-            cacheStore.AddToCache(typeof(TestEntity), cacheKey, null, valueToCache);
+            cacheStore.AddToCache(typeEntityMapping.Mapping[typeof(TestEntity)], cacheKey, null, valueToCache);
 
             var cachedValue = cacheStore.GetCached<string>(cacheKey);
 
@@ -63,7 +64,7 @@ namespace CachedEfCore.PostgreSQL.Tests.Caching
             using var scope = ServiceProvider.CreateScope();
 
             var dbContext = scope.ServiceProvider.GetRequiredService<TestDbContext>();
-
+            var typeEntityMapping = TypeEntityMapping.GetOrAdd(dbContext.Model);
             var cacheStore = dbContext.GetService<IDbQueryCacheStore>();
 
             var cacheKey = new CacheKey
@@ -73,7 +74,7 @@ namespace CachedEfCore.PostgreSQL.Tests.Caching
 
             var valueToCache = "ValueToCache";
 
-            cacheStore.AddToCache(typeof(TestEntity), cacheKey, null, valueToCache);
+            cacheStore.AddToCache(typeEntityMapping.Mapping[typeof(TestEntity)], cacheKey, null, valueToCache);
 
             var cachedValue = cacheStore.GetCached<string>(cacheKey);
 
