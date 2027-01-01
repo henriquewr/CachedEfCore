@@ -1,5 +1,4 @@
 ﻿using CachedEfCore.Cache.Store;
-using CachedEfCore.DependencyManager;
 using CachedEfCore.EntityMapping;
 using CachedEfCore.SqlAnalysis;
 using Microsoft.EntityFrameworkCore;
@@ -115,12 +114,12 @@ namespace CachedEfCore.Interceptors
                 GC.SuppressFinalize(this);
                 if (Query is not null)
                 {
-                    await Query.DisposeAsync();
+                    await Query.DisposeAsync().ConfigureAwait(false);
                     Query = null;
                 }
                 if (Transaction is not null)
                 {
-                    await Transaction.DisposeAsync();
+                    await Transaction.DisposeAsync().ConfigureAwait(false);
                     Transaction = null;
                 }
             }
@@ -324,7 +323,7 @@ namespace CachedEfCore.Interceptors
             if (dbContext is not null && _stateTable.TryGetValue(dbContext, out var state) && state.Transaction is not null)
             {
                 var dbQueryCacheStore = dbContext.GetService<IDbQueryCacheStore>();
-                var pendingEntities = await dbQueryCacheStore.AddPendingEntitiesAsync(state.Transaction.StateChangingEntities);
+                var pendingEntities = await dbQueryCacheStore.AddPendingEntitiesAsync(state.Transaction.StateChangingEntities).ConfigureAwait(false);
 
                 await state.Transaction.ReplacePendingEntitiesAsync(pendingEntities).ConfigureAwait(false);
             }
@@ -693,15 +692,7 @@ namespace CachedEfCore.Interceptors
         {
             if (TryGetStateChangingEntities(command, context, commandSource, out var stateChangingEntities) && stateChangingEntities.Count > 0)
             {
-                var entityDependency = context.GetService<EntityDependency>();
-
-                var entities = new HashSet<IEntityType>(32);
-                foreach (var item in stateChangingEntities)
-                {
-                    entities.UnionWith(entityDependency.GetUpperRelatedEntities(item));
-                }
-
-                ReplaceQueryState(context, entities);
+                ReplaceQueryState(context, stateChangingEntities);
             }
             else
             {
@@ -712,15 +703,7 @@ namespace CachedEfCore.Interceptors
         {
             if (TryGetStateChangingEntities(command, context, commandSource, out var stateChangingEntities) && stateChangingEntities.Count > 0)
             {
-                var entityDependency = context.GetService<EntityDependency>();
-
-                var entities = new HashSet<IEntityType>(32);
-                foreach (var item in stateChangingEntities)
-                {
-                    entities.UnionWith(entityDependency.GetUpperRelatedEntities(item));
-                }
-
-                await ReplaceQueryStateAsync(context, entities).ConfigureAwait(false);
+                await ReplaceQueryStateAsync(context, stateChangingEntities).ConfigureAwait(false);
             }
             else
             {

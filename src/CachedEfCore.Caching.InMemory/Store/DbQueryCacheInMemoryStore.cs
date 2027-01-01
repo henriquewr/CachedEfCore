@@ -119,19 +119,19 @@ namespace CachedEfCore.Caching.InMemory.Store
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void AddToCache<T>(Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, T? dataToCache)
-            => _dbQueryCacheInternalStore.AddToCache(_dbContext, rootEntityType, key, transactionId, dataToCache);
+        public void AddToCache<T>(IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, T? dataToCache)
+            => _dbQueryCacheInternalStore.AddToCache(_dbContext, entityTypes, key, transactionId, dataToCache);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public T? GetCached<T>(IDbQueryCacheKey key)
             => _dbQueryCacheInternalStore.GetCached<T>(_dbContext, key, _metrics);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public T GetOrAdd<T>(Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, Func<T> create)
-            => _dbQueryCacheInternalStore.GetOrAdd(_dbContext, rootEntityType, key, transactionId, create, _metrics);
+        public T GetOrAdd<T>(IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, Func<T> create)
+            => _dbQueryCacheInternalStore.GetOrAdd(_dbContext, entityTypes, key, transactionId, create, _metrics);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public ValueTask<T> GetOrAddAsync<T>(Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, Func<Task<T>> create)
-            => _dbQueryCacheInternalStore.GetOrAddAsync(_dbContext, rootEntityType, key, transactionId, create, _metrics);
+        public ValueTask<T> GetOrAddAsync<T>(IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, Func<Task<T>> create)
+            => _dbQueryCacheInternalStore.GetOrAddAsync(_dbContext, entityTypes, key, transactionId, create, _metrics);
     }
 }

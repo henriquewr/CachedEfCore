@@ -20,18 +20,6 @@ namespace CachedEfCore.Caching.Store
             _pendingEntitiesLock = pendingEntitiesLock;
         }
 
-        private sealed record class PendingEntityKey(Type EntityType)
-        {
-            public static PendingEntityKey Create(IEntityType entityType)
-            {
-                return new PendingEntityKey(entityType.ClrType);
-            }
-            public static PendingEntityKey Create(Type type)
-            {
-                return new PendingEntityKey(type);
-            }
-        }
-
         private sealed class InMemoryPendingEntities : IPendingEntities
         {
             private bool _removed;
@@ -59,13 +47,11 @@ namespace CachedEfCore.Caching.Store
                 {
                     foreach (var item in EntityTypes)
                     {
-                        var key = PendingEntityKey.Create(item);
-
-                        if (cache.TryGetValue<PendingEntityCounter>(key, out var entry) && entry is not null)
+                        if (cache.TryGetValue<PendingEntityCounter>(item, out var entry) && entry is not null)
                         {
                             if (--entry.References <= 0)
                             {
-                                cache.Remove(key);
+                                cache.Remove(item);
                             }
                         }
                     }
@@ -117,15 +103,13 @@ namespace CachedEfCore.Caching.Store
             {
                 foreach (var item in entitiesToAdd)
                 {
-                    var key = PendingEntityKey.Create(item);
-
-                    if (memoryCache.TryGetValue<PendingEntityCounter>(key, out var entry) && entry is not null)
+                    if (memoryCache.TryGetValue<PendingEntityCounter>(item, out var entry) && entry is not null)
                     {
                         ++entry.References;
                     }
                     else
                     {
-                        memoryCache.Set<PendingEntityCounter>(key, new PendingEntityCounter { References = 1 }, _pendingEntityCacheEntryOptions);
+                        memoryCache.Set<PendingEntityCounter>(item, new PendingEntityCounter { References = 1 }, _pendingEntityCacheEntryOptions);
                     }
 
                     entityTypesList.Add(item);
@@ -140,14 +124,47 @@ namespace CachedEfCore.Caching.Store
             return result;
         }
 
-        public bool IsPending(Type entityType)
+        public bool IsPending(IEntityType entityType)
         {
-            var key = PendingEntityKey.Create(entityType);
             lock (_pendingEntitiesLock)
             {
-                if (_memoryCache.TryGetValue<PendingEntityCounter>(key, out var entry) && entry is not null)
+                if (_memoryCache.TryGetValue<PendingEntityCounter>(entityType, out var entry) && entry is not null)
                 {
                     return entry.References > 0;
+                }
+                return false;
+            }
+        }
+
+        public bool AnyIsPending(IEnumerable<IEntityType> entityTypes)
+        {
+            lock (_pendingEntitiesLock)
+            {
+                foreach (var entityType in entityTypes)
+                {
+                    if (_memoryCache.TryGetValue<PendingEntityCounter>(entityType, out var entry) && entry is not null && entry.References > 0)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+
+        public bool AnyIsPending(IList<IEntityType> entityTypes)
+        {
+            var count = entityTypes.Count;
+
+            lock (_pendingEntitiesLock)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    var item = entityTypes[i];
+
+                    if (_memoryCache.TryGetValue<PendingEntityCounter>(item, out var entry) && entry is not null && entry.References > 0)
+                    {
+                        return true;
+                    }
                 }
                 return false;
             }

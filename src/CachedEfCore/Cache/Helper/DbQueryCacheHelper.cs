@@ -6,8 +6,11 @@ using CachedEfCore.EntityMapping;
 using CachedEfCore.Interceptors;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.ObjectPool;
 using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
@@ -21,24 +24,49 @@ namespace CachedEfCore.Cache.Helper
         private static readonly AsyncLocal<ValuePrinter> _printerAsyncLocal = new();
         private static readonly ObjectPool<StringBuilder> _stringBuilderPool = new DefaultObjectPoolProvider().CreateStringBuilderPool();
 
-        private static Guid? GetTransactionIdAffectectingQuery(Type rootEntity, DbContext dbContext)
+        private static Guid? GetTransactionIdAffectectingQuery(IEnumerable<IEntityType> dependentEntities, DbContext dbContext)
         {
             var dbStateInterceptor = dbContext.GetService<DbStateInterceptor>();
             if (dbStateInterceptor.TryGetTransactionState(dbContext, out var transactionState))
             {
-                var typeEntityMapping = TypeEntityMapping.GetOrAdd(dbContext.Model);
+                var queryCanBeAffectedBecauseTransaction = dependentEntities.Any(transactionState.StateChangingEntities.Contains);
 
-                if (typeEntityMapping.Mapping.TryGetValue(rootEntity, out var entities))
-                {
-                    var queryCanBeAffectedBecauseTransaction = entities.Any(transactionState.StateChangingEntities.Contains);
-
-                    return queryCanBeAffectedBecauseTransaction
-                        ? transactionState.TransactionId
-                        : null;
-                }
+                return queryCanBeAffectedBecauseTransaction
+                    ? transactionState.TransactionId
+                    : null;
             }
 
             return null;
+        }
+
+        private static ISet<IEntityType> GetDependentEntityTypes(Type rootEntity, DbContext dbContext, EntityDependency entityDependency)
+        {
+            var typeEntityMapping = TypeEntityMapping.GetOrAdd(dbContext.Model);
+
+            if (typeEntityMapping.Mapping.TryGetValue(rootEntity, out var entities))
+            {
+                if (entities.Length == 1)
+                {
+                    return entityDependency.GetUnderRelatedEntities(entities[0], true);
+                }
+
+                var hashSet = new HashSet<IEntityType>(32);
+                foreach (var item in entities)
+                {
+                    var underRelatedEntities = entityDependency.GetUnderRelatedEntities(item, true);
+                    hashSet.UnionWith(underRelatedEntities);
+                }
+                return hashSet;
+            }
+
+            return ImmutableHashSet<IEntityType>.Empty;
+        }
+
+        private static DbContextId? DependentDbContext(DbContext dbContext, EntityDependency entityDependency, Type returnType)
+        {
+            var isDependent = entityDependency.HasLazyLoad(returnType);
+
+            return isDependent ? dbContext.ContextId : null;
         }
 
         private static void ResetAsyncLocalPrinter(DbContext dbContext)
@@ -56,14 +84,6 @@ namespace CachedEfCore.Cache.Helper
         }
 
         [OverloadResolutionPriority(-1)]
-        public TReturnType GetOrAdd<TReturnType, TEntity>(
-            DbContext dbContext,
-            Func<TReturnType> getDataFromDatabase,
-            ReadOnlySpan<object?> query)
-        {
-            return GetOrAdd<TReturnType>(typeof(TEntity), dbContext, getDataFromDatabase, query);
-        }
-        [OverloadResolutionPriority(-1)]
         public TReturnType GetOrAdd<TReturnType>(
             Type rootEntity,
             DbContext dbContext,
@@ -77,6 +97,7 @@ namespace CachedEfCore.Cache.Helper
             ResetAsyncLocalPrinter(dbContext);
 
             var keyGeneratorVisitor = dbContext.GetService<KeyGeneratorVisitor>();
+            var entityDependency = dbContext.GetService<EntityDependency>();
             var printabilityChecker = dbContext.GetService<IPrintabilityChecker>();
             var dbQueryCacheStore = dbContext.GetService<IDbQueryCacheStore>();
 
@@ -125,21 +146,16 @@ namespace CachedEfCore.Cache.Helper
                 _stringBuilderPool.Return(stringBuilder);
             }
 
-            var cacheKey = new DbQueryCacheKey(rootEntity, expressionKey, additionalKey, getDataFromDatabase.Method, DependentDbContext(dbContext, getDataFromDatabase.Method.ReturnType));
-            var transactionIdAffectingQuery = GetTransactionIdAffectectingQuery(rootEntity, dbContext);
+            var cacheKey = new DbQueryCacheKey(expressionKey, additionalKey, getDataFromDatabase.Method, DependentDbContext(dbContext, entityDependency, getDataFromDatabase.Method.ReturnType));
 
-            var result = dbQueryCacheStore.GetOrAdd(rootEntity, cacheKey, transactionIdAffectingQuery, getDataFromDatabase);
+            var dependentEntities = GetDependentEntityTypes(rootEntity, dbContext, entityDependency);
+            var transactionIdAffectingQuery = GetTransactionIdAffectectingQuery(dependentEntities, dbContext);
+
+            var result = dbQueryCacheStore.GetOrAdd(dependentEntities, cacheKey, transactionIdAffectingQuery, getDataFromDatabase);
 
             return result;
         }
 
-        public TReturnType GetOrAdd<TReturnType, TEntity>(
-            DbContext dbContext,
-            Func<TReturnType> getDataFromDatabase,
-            Expression query)
-        {
-            return GetOrAdd<TReturnType>(typeof(TEntity), dbContext, getDataFromDatabase, query);
-        }
         public TReturnType GetOrAdd<TReturnType>(
             Type rootEntity,
             DbContext dbContext,
@@ -147,6 +163,7 @@ namespace CachedEfCore.Cache.Helper
             Expression query)
         {
             var keyGeneratorVisitor = dbContext.GetService<KeyGeneratorVisitor>();
+            var entityDependency = dbContext.GetService<EntityDependency>();
             var dbQueryCacheStore = dbContext.GetService<IDbQueryCacheStore>();
 
             var keyGenerated = keyGeneratorVisitor.SafeExpressionToString(query);
@@ -157,20 +174,16 @@ namespace CachedEfCore.Cache.Helper
 
             var expressionKey = new DbQueryCacheKey.ExpressionKey(keyGenerated.Value.Expression);
 
-            var cacheKey = new DbQueryCacheKey(rootEntity, expressionKey, keyGenerated.Value.AdditionalJson, getDataFromDatabase.Method, DependentDbContext(dbContext, getDataFromDatabase.Method.ReturnType));
-            var transactionIdAffectingQuery = GetTransactionIdAffectectingQuery(rootEntity, dbContext);
-            var result = dbQueryCacheStore.GetOrAdd(rootEntity, cacheKey, transactionIdAffectingQuery, getDataFromDatabase);
+            var cacheKey = new DbQueryCacheKey(expressionKey, keyGenerated.Value.AdditionalJson, getDataFromDatabase.Method, DependentDbContext(dbContext, entityDependency, getDataFromDatabase.Method.ReturnType));
+            
+            var dependentEntities = GetDependentEntityTypes(rootEntity, dbContext, entityDependency);
+            var transactionIdAffectingQuery = GetTransactionIdAffectectingQuery(dependentEntities, dbContext);
+
+            var result = dbQueryCacheStore.GetOrAdd(dependentEntities, cacheKey, transactionIdAffectingQuery, getDataFromDatabase);
 
             return result;
         }
 
-        public TReturnType GetOrAdd<TReturnType, TEntity>(
-            DbContext dbContext,
-            Func<TReturnType> getDataFromDatabase,
-            ReadOnlySpan<Expression> query)
-        {
-            return GetOrAdd<TReturnType>(typeof(TEntity), dbContext, getDataFromDatabase, query);
-        }
         public TReturnType GetOrAdd<TReturnType>(
             Type rootEntity,
             DbContext dbContext,
@@ -178,6 +191,7 @@ namespace CachedEfCore.Cache.Helper
             ReadOnlySpan<Expression> query)
         {
             var keyGeneratorVisitor = dbContext.GetService<KeyGeneratorVisitor>();
+            var entityDependency = dbContext.GetService<EntityDependency>();
             var dbQueryCacheStore = dbContext.GetService<IDbQueryCacheStore>();
 
             var expressionKeyBuilder = new DbQueryCacheKey.ExpressionKey.Builder();
@@ -212,44 +226,35 @@ namespace CachedEfCore.Cache.Helper
                 _stringBuilderPool.Return(stringBuilder);
             }
 
-            var cacheKey = new DbQueryCacheKey(rootEntity, expressionKey, additionalKey, getDataFromDatabase.Method, DependentDbContext(dbContext, getDataFromDatabase.Method.ReturnType));
-            var transactionIdAffectingQuery = GetTransactionIdAffectectingQuery(rootEntity, dbContext);
-            var result = dbQueryCacheStore.GetOrAdd(rootEntity, cacheKey, transactionIdAffectingQuery, getDataFromDatabase);
+            var cacheKey = new DbQueryCacheKey(expressionKey, additionalKey, getDataFromDatabase.Method, DependentDbContext(dbContext, entityDependency, getDataFromDatabase.Method.ReturnType));
+
+            var dependentEntities = GetDependentEntityTypes(rootEntity, dbContext, entityDependency);
+            var transactionIdAffectingQuery = GetTransactionIdAffectectingQuery(dependentEntities, dbContext);
+
+            var result = dbQueryCacheStore.GetOrAdd(dependentEntities, cacheKey, transactionIdAffectingQuery, getDataFromDatabase);
 
             return result;
         }
 
-        public TReturnType GetOrAdd<TReturnType, TEntity>(
-            DbContext dbContext,
-            Func<TReturnType> getDataFromDatabase,
-            string key)
-        {
-            return GetOrAdd<TReturnType>(typeof(TEntity), dbContext, getDataFromDatabase, key);
-        }
         public TReturnType GetOrAdd<TReturnType>(
             Type rootEntity,
             DbContext dbContext,
             Func<TReturnType> getDataFromDatabase,
             string key)
         {
-            var expressionKey = new DbQueryCacheKey.ExpressionKey(key);
-            var cacheKey = new DbQueryCacheKey(rootEntity, expressionKey, null, getDataFromDatabase.Method, DependentDbContext(dbContext, getDataFromDatabase.Method.ReturnType));
-            
+            var entityDependency = dbContext.GetService<EntityDependency>();
             var dbQueryCacheStore = dbContext.GetService<IDbQueryCacheStore>();
-            var transactionIdAffectingQuery = GetTransactionIdAffectectingQuery(rootEntity, dbContext);
 
-            var result = dbQueryCacheStore.GetOrAdd(rootEntity, cacheKey, transactionIdAffectingQuery, getDataFromDatabase);
+            var expressionKey = new DbQueryCacheKey.ExpressionKey(key);
+            var cacheKey = new DbQueryCacheKey(expressionKey, null, getDataFromDatabase.Method, DependentDbContext(dbContext, entityDependency, getDataFromDatabase.Method.ReturnType));
+            
+            var dependentEntities = GetDependentEntityTypes(rootEntity, dbContext, entityDependency);
+            var transactionIdAffectingQuery = GetTransactionIdAffectectingQuery(dependentEntities, dbContext);
+
+            var result = dbQueryCacheStore.GetOrAdd(dependentEntities, cacheKey, transactionIdAffectingQuery, getDataFromDatabase);
 
             return result;
         }
 
-        private static DbContextId? DependentDbContext(DbContext dbContext, Type returnType)
-        {
-            var dependencyManager = dbContext.GetService<EntityDependency>();
-
-            var isDependent = dependencyManager.HasLazyLoad(returnType);
-
-            return isDependent ? dbContext.ContextId : null;
-        }
     }
 }

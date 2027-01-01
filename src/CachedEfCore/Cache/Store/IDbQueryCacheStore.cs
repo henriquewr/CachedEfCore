@@ -27,10 +27,10 @@ namespace CachedEfCore.Cache.Store
         void RemoveAll();
         ValueTask RemoveAllAsync();
 
-        void AddToCache<T>(Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, T? dataToCache);
+        void AddToCache<T>(IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, T? dataToCache);
         T? GetCached<T>(IDbQueryCacheKey key);
 
-        T GetOrAdd<T>(Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, Func<T> create);
-        ValueTask<T> GetOrAddAsync<T>(Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, Func<Task<T>> create);
+        T GetOrAdd<T>(IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, Func<T> create);
+        ValueTask<T> GetOrAddAsync<T>(IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, Func<Task<T>> create);
     }
 }

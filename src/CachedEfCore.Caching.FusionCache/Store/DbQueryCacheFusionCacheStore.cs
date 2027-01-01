@@ -33,10 +33,7 @@ namespace CachedEfCore.Caching.FusionCache.Store
             => $"DbCtx:{dbContextId}";
 
         private static string GetEntityCacheTag(IEntityType entity)
-            => entity.ClrType is null ? $"Ent:{entity.Name}" : GetTypeCacheTag(entity.ClrType);
-
-        private static string GetTypeCacheTag(Type type)
-            => $"T:{type.AssemblyQualifiedName}";
+            => $"Ent:{entity.Name}";
 
         public DbQueryCacheFusionCacheStore(DbContext dbContext,
             IFusionCache fusionCache,
@@ -216,22 +213,52 @@ namespace CachedEfCore.Caching.FusionCache.Store
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private (bool SkipDistributedAndNotifications, string[] Tags) GetMetadata(Type rootEntityType, Guid? transactionId, DbContextId? dependentDbContext)
+        private (bool SkipDistributedAndNotifications, string[] Tags) GetMetadata(IList<IEntityType> entityTypes, Guid? transactionId, DbContextId? dependentDbContext)
         {
+            string[] tags;
+
             if (ShoudSkipDistributed(transactionId, dependentDbContext))
             {
                 // we don't bother to check if dataToCache is null to prevent calling l2 cache on every dispose/reset
 
                 if (transactionId.HasValue)
                 {
-                    return (true, [_dbContextCacheTag, GetTransactionCacheTag(transactionId.Value), GetTypeCacheTag(rootEntityType)]);
+                    tags = new string[entityTypes.Count + 2];
+                    tags[0] = _dbContextCacheTag;
+                    tags[1] = GetTransactionCacheTag(transactionId.Value);
+                    SetEntityTypes(tags.AsSpan(2), entityTypes);
+                }
+                else
+                {
+                    tags = new string[entityTypes.Count + 1];
+                    tags[0] = _dbContextCacheTag;
+                    SetEntityTypes(tags.AsSpan(1), entityTypes);
                 }
 
-                return (true, [_dbContextCacheTag, GetTypeCacheTag(rootEntityType)]);
+                return (true, tags);
             }
             else
             {
-                return (false, [GetTypeCacheTag(rootEntityType)]);
+                tags = new string[entityTypes.Count];
+                SetEntityTypes(tags, entityTypes);
+
+                return (false, tags);
+            }
+
+            void SetEntityTypes(Span<string> array, IList<IEntityType> entityTypes)
+            {
+                var count = entityTypes.Count;
+
+                if (array.Length < count)
+                {
+                    // prove to the jit that this code is unreachable, so it can optimize the code better
+                    throw new UnreachableException();
+                }
+
+                for (int i = 0; i < count; i++)
+                {
+                    array[i] = GetEntityCacheTag(entityTypes[i]);
+                }
             }
         }
 
@@ -239,12 +266,18 @@ namespace CachedEfCore.Caching.FusionCache.Store
         private static bool ShoudSkipDistributed(Guid? transactionId, DbContextId? dependentDbContext)
             => transactionId.HasValue || dependentDbContext.HasValue;
 
+        private static IList<IEntityType> GetIList(IEnumerable<IEntityType> entityTypes)
+            => entityTypes is IList<IEntityType> iList
+                ? iList
+                : entityTypes.ToArray();
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void AddToCache<T>(Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, T? dataToCache)
+        public void AddToCache<T>(IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, T? dataToCache)
         {
             var stringKey = GetKey(key, transactionId);
+            var entityTypesList = GetIList(entityTypes);
 
-            var metadata = GetMetadata(rootEntityType, transactionId, key.DependentDbContext);
+            var metadata = GetMetadata(entityTypesList, transactionId, key.DependentDbContext);
 
             if (metadata.SkipDistributedAndNotifications)
             {
@@ -281,9 +314,11 @@ namespace CachedEfCore.Caching.FusionCache.Store
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public T GetOrAdd<T>(Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, Func<T> create)
+        public T GetOrAdd<T>(IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, Func<T> create)
         {
-            if (_inMemoryPendingEntitiesImplementation.IsPending(rootEntityType))
+            var entityTypesList = GetIList(entityTypes);
+
+            if (_inMemoryPendingEntitiesImplementation.AnyIsPending(entityTypesList))
             {
                 _metrics.ReportCachePending();
                 var value = create();
@@ -294,7 +329,7 @@ namespace CachedEfCore.Caching.FusionCache.Store
 
             var isCacheHit = true;
 
-            var metadata = GetMetadata(rootEntityType, transactionId, key.DependentDbContext);
+            var metadata = GetMetadata(entityTypesList, transactionId, key.DependentDbContext);
 
             var result = metadata.SkipDistributedAndNotifications
                 ? _fusionCache.GetOrSet<T>(stringKey, CreateFunc, options => options.SetSkipDistributedCache(true, true), tags: metadata.Tags)
@@ -319,9 +354,11 @@ namespace CachedEfCore.Caching.FusionCache.Store
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public async ValueTask<T> GetOrAddAsync<T>(Type rootEntityType, IDbQueryCacheKey key, Guid? transactionId, Func<Task<T>> create)
+        public async ValueTask<T> GetOrAddAsync<T>(IEnumerable<IEntityType> entityTypes, IDbQueryCacheKey key, Guid? transactionId, Func<Task<T>> create)
         {
-            if (_inMemoryPendingEntitiesImplementation.IsPending(rootEntityType))
+            var entityTypesList = GetIList(entityTypes);
+
+            if (_inMemoryPendingEntitiesImplementation.AnyIsPending(entityTypesList))
             {
                 var valueTask = create().ConfigureAwait(false);
                 _metrics.ReportCachePending();
@@ -334,7 +371,7 @@ namespace CachedEfCore.Caching.FusionCache.Store
 
             var isCacheHit = true;
 
-            var metadata = GetMetadata(rootEntityType, transactionId, key.DependentDbContext);
+            var metadata = GetMetadata(entityTypesList, transactionId, key.DependentDbContext);
 
             var result = metadata.SkipDistributedAndNotifications
                 ? await _fusionCache.GetOrSetAsync<T>(stringKey, CreateFunc, options => options.SetSkipDistributedCache(true, true), tags: metadata.Tags).ConfigureAwait(false)
